@@ -1,0 +1,69 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      line1:
+        description: "主服务端地址（留空则使用 android/app/build.gradle 中的默认值）"
+        required: false
+        default: ""
+      line2:
+        description: "备用线路 2（可选，留空不覆盖）"
+        required: false
+        default: ""
+      line3:
+        description: "备用线路 3（可选，留空不覆盖）"
+        required: false
+        default: ""
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 34 platform & build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Sync web assets into Android project
+        run: |
+          mkdir -p android/app/src/main/assets/hghub
+          cp web/index.html android/app/src/main/assets/hghub/index.html
+          cp web/hls.min.js android/app/src/main/assets/hghub/hls.min.js
+
+      - name: Build Debug APK
+        working-directory: android
+        env:
+          INPUT_LINE1: ${{ inputs.line1 }}
+          INPUT_LINE2: ${{ inputs.line2 }}
+          INPUT_LINE3: ${{ inputs.line3 }}
+        run: |
+          ARGS=("assembleDebug" "--no-daemon")
+          if [ -n "$INPUT_LINE1" ]; then ARGS+=("-Pline1=$INPUT_LINE1"); fi
+          if [ -n "$INPUT_LINE2" ]; then ARGS+=("-Pline2=$INPUT_LINE2"); fi
+          if [ -n "$INPUT_LINE3" ]; then ARGS+=("-Pline3=$INPUT_LINE3"); fi
+          gradle "${ARGS[@]}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HGhub-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

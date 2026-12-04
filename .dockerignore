@@ -1,0 +1,11 @@
+.git
+.github
+android
+scripts
+proxy
+README.md
+.gitignore
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.DS_Store
