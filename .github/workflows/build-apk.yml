@@ -1,5 +1,206 @@
-name: Build Android APK
+Conversation Log
+分析非常清晰。请按照以下最终方案开始代码改造，目标是实现：**服务端单进程轻量化 Docker 镜像（部署于 Scaleway / Northflank + Cloudflare CDN）**，同时**保留并配置好安卓端云端打包 APK 流程**。
 
+### 1. 服务端合并为单进程单端口（方案 B）
+- 将 `proxy/server.py` 的路由与逻辑（`/api/play`、`/proxy`、`/proxy/m3u8`、`/proxy/key`、`/proxy/ts`）直接合并进 `web/server.py` 中，去除原本通过 `PROXY_BASE` 发起本机回环 HTTP 请求的开销。
+- 统一监听 `0.0.0.0`，端口优先读取环境变量 `PORT`（默认 `8080`）。
+- 保留 `/health` 接口返回 `200 OK` 用于容器平台探活，并妥善处理 `SIGTERM` 信号实现优雅退出。
+
+### 2. 修复 HTTPS 隐患与 `.m3u8` 代理重写
+- **`.m3u8` 内容重写**：在 `/proxy/m3u8` 接口中，拿到上游 m3u8 文本后，将里面的相对路径、绝对路径、`#EXT-X-KEY` 中的 `URI="..."` 等子链接，全部解析并重写为站内相对路径（如 `/proxy/key?url=...`、`/proxy/ts?url=...`、`/proxy/m3u8?url=...`），彻底杜绝 HTTPS 下的 Mixed Content 拦截和相对路径 404。
+- **流式转发防爆内存**：对于 `/proxy/ts` 等视频分片代理，改为分块流式转发（chunked streaming），并透传 `Range`、`Content-Range`、`Content-Type` 等头信息，不要一次性全量读入内存。
+- **清理前端硬编码（`web/index.html`）**：
+  - 将 `SHARE_BASE` 改为动态获取 `location.origin + '/'`。
+  - 将设置面板中的 `线路 2：8080 代理（备用）` 改为 `线路 2：代理线路（备用）`。
+  - 在 `coverErr()` 回退逻辑中，如果原始 `data-raw` 是 `http://` 开头，自动替换为 `https://` 或避免触发混合内容警告。
+
+### 3. Cloudflare CDN 缓存优化
+- 为 `/hls.min.js` 和 `/proxy/img`（解密后的封面图）添加 `Cache-Control: public, max-age=86400`，利用 Cloudflare 边缘节点缓存静态资源与封面图，减少容器唤醒与流量消耗。
+- 为 `/api/*` 和 `/proxy/m3u8` 设置 `Cache-Control: no-store`，避免接口数据被错误缓存。
+
+### 4. 容器化与服务端自动构建
+- **编写 `Dockerfile`**：基础镜像使用 `python:3.12-alpine`，通过 `apk add --no-cache openssl` 安装 `openssl`（保留原有解密逻辑，不引入额外 pip 依赖）。仅复制运行必需的 `web/` 目录文件，使用非 root 用户运行，以 `python -u server.py` 启动。
+- **编写 `.dockerignore`**：排除 `android/`、`scripts/`、`proxy/`、`README.md`、`.git` 等容器运行无关文件（注意：**不要删除仓库里的 `android/` 目录**，仅在 Docker 构建时排除）。
+- **编写 `.github/workflows/docker-publish.yml`**：推送代码或手动触发时，自动构建 `linux/amd64` 镜像并推送到 `ghcr.io`。
+
+### 5. 安卓客户端（`android/`）同步与云端打包
+- 将改造后的 `web/index.html` 和 `web/hls.min.js` 同步更新到 `android/` 对应的本地离线资源目录（`assets/hghub/`），保证客户端与网页端一致。
+- 检查并标注清楚安卓端配置服务端域名的准确文件位置（如 `android/app/build.gradle` 中的默认域名字段），方便我部署完服务端后自行修改。
+- **编写 `.github/workflows/build-apk.yml`**：配置手动触发（`workflow_dispatch`）的 GitHub Actions 工作流，使用 JDK 17 + Android SDK 在云端自动编译 Release/Debug APK，并将生成的 `.apk` 上传为 Workflow Artifact，方便我改完域名后直接在 GitHub 网页上点一下就能构建并下载安装。
+
+### 6. 完全重写 `README.md`
+- **彻底删除原项目的 `README.md` 内容，从零重写一份清晰、面向我个人部署的中文操作手册**，包含以下两部分：
+  1. **服务端部署流程**：推送代码触发 `ghcr.io` 镜像构建 -> 在 Scaleway / Northflank 拉取镜像与端口配置（提醒 Scaleway 不要手动填 `PORT` 变量）-> 绑定自定义域名并配置 Cloudflare（SSL 设为 Full、对 `/proxy/ts` 关闭缓存）。
+  2. **安卓客户端构建流程**：明确写出**修改服务端域名的具体文件路径、变量名及修改示例** -> 如何在 GitHub Actions 页面手动触发 `build-apk.yml` -> 在哪里下载编译好的 `.apk` 文件。
+
+改造完成后，请向我汇报修改和新增了哪些文件，并在本地做一次基础的 Python 语法和路由自检。
+
+已按方案完成全部改造，服务端已合并为单进程单端口轻量化架构，并已配置好 Docker 容器化、Cloudflare 缓存策略、GitHub Actions 自动构建镜像与云端打包 APK 流程，同时彻底重写了中文部署手册。
+
+一、修改与新增文件清单
+修改的文件
+web/server.py
+单进程合并：将原 proxy/server.py 的 /api/play、/proxy、/proxy/m3u8、/proxy/key、/proxy/ts 路由和白名单校验合并进 web/server.py，移除 PROXY_BASE 本机回环请求。
+端口与信号：统一监听 0.0.0.0，端口读取 PORT 环境变量（默认 8080），保留 GET /health 返回 {"status": "ok"}，注册 SIGTERM / SIGINT 信号处理器实现优雅关闭。
+.m3u8 代理重写：新增 rewrite_m3u8()，将清单内的相对/绝对分片路径、#EXT-X-KEY / #EXT-X-SESSION-KEY 的 URI="..."、#EXT-X-MAP 及子清单全部重写为站内相对路径（/proxy/key?url=...、/proxy/ts?url=...、/proxy/m3u8?url=...）。
+分块流式转发：新增 _stream_proxy()，以 64 KiB 分块流式转发视频分片与密钥（未传 Content-Length 时使用 chunked 编码），透传 Range、Content-Range、Accept-Ranges、Content-Type 及 X-Accel-Buffering: no。
+CDN 缓存头：/hls.min.js 与 /proxy/img 返回 Cache-Control: public, max-age=86400；/api/*、/api/play、/api/prefip、/health、/proxy/m3u8、/proxy/ts、/proxy/key 返回 Cache-Control: no-store。
+web/index.html
+SHARE_BASE 改为动态读取 location.origin + '/'。
+设置面板中的 线路 2：8080 代理（备用） 改为 线路 2：代理线路（备用）。
+coverErr() 在当前页面为 https: 且原始 data-raw 为 http:// 时自动升级为 https://；新增 playUrlFor()，在 https: 页面遇到 http:// 播放源时自动走 /proxy/m3u8?url=... 代理，避免触发 Mixed Content 拦截。
+android/app/src/main/assets/hghub/index.html 与 android/app/src/main/assets/hghub/hls.min.js
+已从 web/index.html 与 web/hls.min.js 同步更新至最新内容。
+android/app/build.gradle 与 android/build-apk-manual.sh
+移除旧域名，将默认主线路 LINE1_URL（属性 line1）改为占位地址 https://your-domain.com（LINE2_URL / LINE3_URL 默认留空 ""），并添加了清晰的中文注释标注修改位置。
+README.md
+清空原有内容，从零重写为面向个人部署的中文操作手册（含 ghcr.io 自动构建、Scaleway/Northflank 部署及 PORT 注意事项、Cloudflare SSL Full 与 /proxy/ts 缓存旁路配置、Android 域名修改位置与 GitHub Actions 打包下载步骤）。
+新增的文件
+Dockerfile：基于 python:3.12-alpine，安装 openssl，以非 root 用户 app 复制 web/ 目录并通过 python -u server.py 启动。
+.dockerignore：在构建 Docker 镜像时排除 android、scripts、proxy、README.md、.git、.github 等无关文件（仓库本地 android/ 目录完整保留）。
+.github/workflows/docker-publish.yml：推送 main/master 或手动触发时，构建 linux/amd64 镜像并推送到 ghcr.io。
+.github/workflows/build-apk.yml：支持 workflow_dispatch 手动触发（可选传入 line1 / line2 / line3 临时覆盖域名），使用 JDK 17 + Android SDK 34 + Gradle 8.7 同步 web/ 资源后编译 Debug APK，并上传为 HGhub-apk Artifact。
+二、本地语法与路由自检结果
+python3 -m py_compile web/server.py：通过。
+web/server.py 路由与信号自检（本地启动在 127.0.0.1:18888）：
+GET /health 返回 200，{"status": "ok"}，Cache-Control: no-store。
+GET / 返回 200（text/html）。
+GET /hls.min.js 返回 200，Cache-Control: public, max-age=86400。
+缺参/非白名单/未匹配路径正确返回 400 / 403 / 404；POST /api/play 异常请求体返回 400 且带 Cache-Control: no-store。
+向服务进程发送 SIGTERM 后正常优雅退出（exit code 0）。
+Mock 上游联调自检（本地临时 mock 上游服务）：
+rewrite_m3u8() 正确将 #EXT-X-KEY、#EXT-X-MAP、相对/绝对 http:// TS 分片及子 .m3u8 重写为 /proxy/key、/proxy/ts、/proxy/m3u8。
+/proxy/ts 分块流式转发（128 KiB > 64 KiB 块大小）完整透传，支持 Range: bytes=0-99 返回 206 与 Content-Range。
+GitHub Actions YAML 语法检查（yaml.safe_load）：.github/workflows/docker-publish.yml 与 .github/workflows/build-apk.yml 均通过。
+web/ 与 android/app/src/main/assets/hghub/ 静态资源校验（diff -q）：index.html 与 hls.min.js 完全一致。
+注：当前环境未安装 node，内联 JS 语法校验（node --check）未执行；未运行真实 Docker 镜像构建或 Android APK 编译（将在你推送到 GitHub 后由 GitHub Actions 完成）。
+请在推送上线前，对当前整个项目进行一次**全面审计**，并根据审计结果直接修复发现的隐患；同时按新要求重新打磨 `README.md`。
+
+### 第一部分：上线前全面审计（发现问题直接修复）
+请逐项检查以下 4 个维度，并向我汇报审计结果与修复项：
+
+1. **安全与防滥用审计（重点）**：
+   - 检查 `web/server.py` 中 `/proxy/img`、`/proxy/m3u8`、`/proxy/key`、`/proxy/ts` 的目标域名白名单校验是否严格生效，确保不会被外部恶意利用作为开放代理（SSRF）刷爆容器出站流量。
+   - 排查整个项目（含 `web/`、`android/`、`.github/`）是否残留原作者的旧域名、硬编码测试地址或无用的调试代码。
+2. **内存与稳定性审计（防免费容器 OOM）**：
+   - 检查 `openssl` 子进程调用是否设置了合理的超时时间（timeout）与异常处理，防止上游异常时产生僵尸进程或内存泄漏。
+   - 确认 `IMG_CACHE` 内存缓存上限合理（适配 256MB–512MB 容器），且 `/proxy/ts` 确实为分块流式转发、不会把大视频分片全量读入内存。
+3. **HTTPS 与 Cloudflare CDN 适配审计**：
+   - 核对所有静态资源、封面图与接口的 `Cache-Control` 响应头是否正确。
+   - 核对前端 `web/index.html` 默认播放线路是否为直连（`direct`），仅在必要时走代理，以节省容器流量。
+4. **Docker 与 GitHub Actions 构建审计**：
+   - 检查 `Dockerfile`、`.dockerignore`、`.github/workflows/docker-publish.yml` 和 `build-apk.yml` 是否存在语法、路径或权限隐患（例如 `android/` 下是否缺少 `gradlew` 或执行权限，确保云端构建 APK 一次通过）。
+
+---
+
+### 第二部分：重新打磨 `README.md`
+请按以下原则重写 `README.md`：
+- **绝对不要写改造过程**：删除所有“原项目对比”、“本次修改了什么”、“合并了哪些服务”、“修复了什么问题”等开发日志或演进说明。
+- **项目简介极简化**：开头用 2–3 句话说清楚这是什么项目、包含服务端（Web + 代理）和安卓客户端即可。
+- **把“详细部署步骤”作为绝对重点**，按先后顺序写成一步步照着点就能跑通的操作手册：
+  1. **推送代码与构建服务端镜像**：如何推到 GitHub 触发 `docker-publish.yml`，以及如何处理 `ghcr.io` 镜像的 Public/Private 拉取权限。
+  2. **部署到免费容器平台（含推荐配置）**：
+     - **Scaleway Serverless Containers**：写出最小配置（128MB/70mvCPU）与推荐配置（256MB/140mvCPU）、扩缩容设置（Min 0 / Max 1）、端口填 `8080`、强调**不要**手动添加 `PORT` 环境变量。
+     - **Northflank (Sandbox)**：写出最小配置（256MB/0.1vCPU）与推荐配置（512MB/0.2vCPU）、端口 `8080` 及 `/health` 健康检查配置。
+  3. **绑定域名与配置 Cloudflare CDN**：CNAME 绑定步骤、SSL/TLS 设为 `Full`、配置 Cache Rules 对 `/proxy/ts` 和 `/api/*` 设为 `Bypass Cache` 的具体操作路径。
+  4. **构建并安装安卓 APK**：写清楚永久修改域名的文件路径与字段，以及如何在 GitHub Actions 页面手动运行 `build-apk.yml`（通过 `line1` 参数临时填入域名）并下载安装包的完整步骤。
+
+完成后，请简要列出审计中发现并修复的问题即可。
+
+已完成上线前全面审计、隐患修复与 README.md 重写，并全部通过本地自检。
+
+一、全面审计发现与修复项
+1. 安全与防滥用审计（SSRF / 残留域名清理）
+新增重定向 SSRF 防护（web/server.py）：原 urllib.request.urlopen 会默认自动跟随 301/302 重定向，若允许域名存在开放重定向可能绕过白名单访问内网/云元数据地址（如 169.254.169.254）。现已新增 _build_opener() + _SafeRedirectHandler，每次重定向都重新执行白名单校验。
+强化 URL 与路径校验（web/server.py）：新增 _validate_target_url() 统一拦截 userinfo（@）、非 80/443 端口、非 http(s) 协议及带尾点域名；对 /api/*、/api/up/*、/api/edge/* 增加 _has_dotdot() 防止路径穿越。
+清理旧项目残留与死代码：
+web/index.html：移除原作者旧 GitHub Release 地址 vps1986/hghub-clone/...（APK_RELEASE_URL 改为空并在点击时友好提示）、移除旧分享域名 sp1.45678.eu.org 注释、删掉未使用的 var UP = 'https://huangguoai.com'，并同步到 android/app/src/main/assets/hghub/index.html。
+MainActivity.java 与 network_security_config.xml：清理残留的 8080 代理 与 YOUR_SERVER_IP 注释，并清理本地测试产生的 web/__pycache__。
+2. 内存与稳定性审计（防免费容器 OOM / 僵尸进程）
+IMG_CACHE 字节预算双上限（web/server.py）：原缓存只限制 200 张图片数量而不限制总字节数。现改为条目数上限（100 条）+ 总内存上限（默认 24 MB，可通过 IMG_CACHE_MB 调整）双约束，适配 128MB–512MB 容器。
+请求体与响应体大小上限（web/server.py）：为 _fetch() 增加 _read_bounded() 上限（接口 5 MB、清单 2 MB、封面 8 MB）；POST 请求体限制最大 1 MB（超出返回 413）；请求 socket 设置 timeout = 30。
+openssl 子进程并发控制与超时收紧（web/server.py）：通过 threading.Semaphore(4) 限制同时运行的 openssl 子进程数，超时从 20s 收紧为 10s，subprocess.run 超时自动 kill 并回收，捕获 (OSError, subprocess.SubprocessError)。
+流式转发确认：/proxy/ts 与 /proxy/key 通过 _stream_proxy() 以 64 KiB 分块流式转发，不全量读入内存。
+3. HTTPS 与 Cloudflare CDN 适配审计
+优化前端预加载节省容器流量（web/index.html）：审计发现 preloadPlay() 此前即便在默认直连（direct）线路下也会向服务端发 /proxy/m3u8 请求。现已修复为仅在代理线路（或 https: 下遇到 http:// 源）时才请求 /proxy/m3u8，默认仍以 direct 直连为主。
+核对缓存头：/hls.min.js 与 /proxy/img 为 Cache-Control: public, max-age=86400；/ 为 Cache-Control: no-cache；/api/*、/api/play、/api/prefip、/health、/proxy/m3u8、/proxy/ts、/proxy/key 均为 Cache-Control: no-store。
+4. Docker 与 GitHub Actions 构建审计
+.dockerignore：将原 __pycache__ / *.pyc 改为 **/__pycache__、**/*.pyc、**/*.pyo，确保子目录（如 web/__pycache__）也不会被打包进镜像构建上下文。
+Dockerfile：增加 PYTHONDONTWRITEBYTECODE=1，非 root 用户运行并安装 openssl。
+.github/workflows/docker-publish.yml 与 .github/workflows/build-apk.yml：已确认 android/ 无 gradlew，build-apk.yml 通过 gradle/actions/setup-gradle@v4（Gradle 8.7，匹配 AGP 8.5.2）+ JDK 17 + Android SDK 34（platforms;android-34、build-tools;34.0.0）执行构建并自动同步 web/ 离线资源。
+二、README.md 重写说明
+
+已重写 README.md，移除所有开发演进与改造说明，精简为 2 句话项目介绍 + 四步部署手册：
+
+推送代码触发 ghcr.io 镜像构建与 Public/Private 拉取权限配置；
+Scaleway Serverless Containers（128MB/70mvCPU 最小、256MB/140mvCPU 推荐、Min 0 / Max 1、端口 8080、禁止手动填 PORT）与 Northflank Sandbox（256MB/0.1vCPU 最小、512MB/0.2vCPU 推荐、端口 8080 + /health）部署步骤；
+自定义域名 CNAME、Cloudflare SSL Full、Cache Rules 对 /proxy/ts 和 /api/ 设置 Bypass cache；
+Android 永久改域名（android/app/build.gradle 的 LINE1_URL / line1）及 GitHub Actions 手动运行 build-apk.yml 下载安装步骤。
+三、最终验证结果
+web/server.py AST 语法校验、IMG_CACHE 字节淘汰、SSRF 拦截（非 80/443 端口、userinfo、内网地址、302 重定向到 169.254.169.254）、.. 路径穿越拦截、POST 超限 413、TS 分片流式转发与 Range 206、以及 SIGTERM 优雅退出（exit code 0）：全部通过。
+web/index.html、web/hls.min.js 与 android/app/src/main/assets/hghub/ 同步校验（diff -q）：完全一致。
+全仓库残留关键字扫描（45678、vps1986、YOUR_SERVER_IP、8081）：无残留。
+请帮我将当前项目推送到我的 GitHub 私有仓库：`https://github.com/guihuatu2022/2027-hghub.git`，分支统一为 `main`。
+
+### 操作要求
+1. **检查文件**：先检查 `.gitignore`，确保不会把本地缓存或无关临时文件提交上去；如当前目录尚未初始化 Git，请执行 `git init` 并将默认分支设为 `main`。
+2. **安全推送（不要把 Token 留在本地配置里）**：
+   - 使用这个临时 Token 完成推送：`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`
+   - 推送命令执行成功后，请立刻将 `origin` 远程地址重置为不带 Token 的干净地址：`https://github.com/guihuatu2022/2027-hghub.git`，确保 `.git/config` 中不残留明文 Token。
+3. **验证结果**：推送完成后执行 `git remote -v` 和 `git status` 确认远程地址已清理干净且工作区无未提交变更。
+
+项目已成功提交并推送至你的 GitHub 私有仓库 main 分支。
+
+执行详情与验证结果
+Git 初始化与文件提交：
+检查 .gitignore 后，在本地初始化仓库（默认分支 main），共提交了 24 个项目文件（无 __pycache__、.pyc、.apk 等临时或缓存文件）。
+安全推送与清理凭证：
+已推送本地 main 分支到 https://github.com/guihuatu2022/2027-hghub.git（* [new branch] main -> main）。
+origin 始终保持为不含 Token 的干净地址，且已核对 .git/config，确认无明文 Token 残留。
+git remote -v 与 git status 验证：
+git remote -v：
+text
+origin	https://github.com/guihuatu2022/2027-hghub.git (fetch)
+origin	https://github.com/guihuatu2022/2027-hghub.git (push)
+git status：
+text
+On branch main
+nothing to commit, working tree clean
+
+安全提示：推送已完成，你现在可以前往 GitHub 仓库的 Actions 页面查看 Build and Push Docker Image 自动构建进度；出于安全考虑，建议使用完毕后在 GitHub 账号设置中删除或重新生成本次的临时 Token。
+
+GitHub Actions 运行 `.github/workflows/build-apk.yml` 时报错：
+`Warning: Failed to find package 'tools'`（`android-actions/setup-android@v3` 默认拉取了已下架的旧包 `tools`）。
+
+请帮我修复这个工作流并推送到 GitHub 仓库 `https://github.com/guihuatu2022/2027-hghub.git`（`main` 分支）：
+
+1. **修改 `.github/workflows/build-apk.yml`**：
+   - 删除 `uses: android-actions/setup-android@v3` 这一整步。
+   - 替换为直接使用 `ubuntu-latest` 预装的 `sdkmanager` 安装 SDK 34：
+     ```yaml
+      - name: Install Android SDK 34
+        run: |
+          SDKMANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)
+          yes | "\$SDKMANAGER" --licenses > /dev/null || true
+          "\$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+     ```
+   - 校验 YAML 语法无误。
+
+2. **提交并安全推送**：
+   - 仅提交 `.github/workflows/build-apk.yml` 的修改，使用这个临时 Token 推送到 `main` 分支：`<粘贴你的临时Token>`
+   - 推送成功后，立刻将 `origin` 重置为不带 Token 的干净地址 `https://github.com/guihuatu2022/2027-hghub.git`，并执行 `git remote -v` 确认无明文 Token 残留。
+
+已完成 .github/workflows/build-apk.yml 的修复、YAML 语法校验及本地提交：
+
+已修改并校验 .github/workflows/build-apk.yml：
+已移除 uses: android-actions/setup-android@v3，改为直接使用 ubuntu-latest 预装的 sdkmanager 安装 platforms;android-34 与 build-tools;34.0.0（并将代码片段中的转义符修正为正常的 "$SDKMANAGER"）。
+yaml.safe_load 语法校验通过。
+已完成本地提交：
+已在 main 分支提交该修改（commit e6262f0）。
+
+由于你消息中的 Token 位置仍是占位符 <粘贴你的临时Token>，请把本次用于推送的临时 GitHub Token 发给我（或者告知是否仍继续使用上一条消息中的 Token），收到后我立刻执行推送并清理本地 origin 远程地址。
+
+name: Build Android APK
 on:
   workflow_dispatch:
     inputs:
@@ -15,55 +216,24 @@ on:
         description: "备用线路 3（可选，留空不覆盖）"
         required: false
         default: ""
-
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android 34 platform & build-tools
+      - name: Install Android SDK 34
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
-
+          SDKMANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-
       - name: Sync web assets into Android project
-        run: |
-          mkdir -p android/app/src/main/assets/hghub
-          cp web/index.html android/app/src/main/assets/hghub/index.html
-          cp web/hls.min.js android/app/src/main/assets/hghub/hls.min.js
-
-      - name: Build Debug APK
-        working-directory: android
-        env:
-          INPUT_LINE1: ${{ inputs.line1 }}
-          INPUT_LINE2: ${{ inputs.line2 }}
-          INPUT_LINE3: ${{ inputs.line3 }}
-        run: |
-          ARGS=("assembleDebug" "--no-daemon")
-          if [ -n "$INPUT_LINE1" ]; then ARGS+=("-Pline1=$INPUT_LINE1"); fi
-          if [ -n "$INPUT_LINE2" ]; then ARGS+=("-Pline2=$INPUT_LINE2"); fi
-          if [ -n "$INPUT_LINE3" ]; then ARGS+=("-Pline3=$INPUT_LINE3"); fi
-          gradle "${ARGS[@]}"
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: HGhub-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
