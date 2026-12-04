@@ -147,3 +147,29 @@ HGhub Clone 是一个短剧点播与浏览应用，包含**轻量化服务端**�
 1. 构建任务显示绿色对勾 ✅ 后，点击进入该次运行详情页。
 2. 滚动到页面底部的 **Artifacts** 区域，点击 **`HGhub-apk`** 下载压缩包。
 3. 解压得到 `app-debug.apk`（已包含调试签名，可直接安装），发送到安卓手机并允许“安装未知来源应用”即可安装使用。
+
+---
+
+## 五、安全加固（仅限 App 访问）
+
+为彻底防止网页端被浏览器直接打开、被搜索引擎收录或被扫描器/爬虫滥用，服务端与客户端已内置“仅限 App 访问 + 防爬虫”双层防护（同时保留 `/health` 供容器平台探活，以及 `/robots.txt` 禁止收录）：
+
+1. **配置服务端环境变量（Northflank / Scaleway）**：
+   - 在容器平台的 **Environment variables** 中新增 `APP_SECRET=<自定义随机暗号>`（建议使用 16 位以上随机字母数字字符串，切勿泄露或硬编码进代码库）。
+   - `DISABLE_WEB_UI` 默认为 `1`（开启状态）：访问 `/`、`/index.html`、`/hls.min.js` 会直接返回空白 `404`。如临时需要用浏览器调试网页端，可手动添加 `DISABLE_WEB_UI=0`（调试完成后请移除或改回 `1`）。
+   - 配置 `APP_SECRET` 后，除 `/health` 与 `/robots.txt` 外，所有未在 `User-Agent` 中携带该暗号的请求都会被服务端直接拦截并返回空白 `403`。
+
+2. **在 GitHub Actions 打包时注入一致的暗号**：
+   - 进入 GitHub 仓库页面的 **Actions → Build Android APK → Run workflow**。
+   - 在 **`app_secret`** 输入框中填入与服务端环境变量 `APP_SECRET` **完全一致**的暗号（留空则不注入）。
+   - 编译完成后，客户端 WebView 与优选 IP 请求通道会自动在 `User-Agent` 末尾拼接 `HGClient/<APP_SECRET>`。
+
+3. **在 Cloudflare 配置 WAF 双层拦截与机器人对抗**：
+   - **WAF 自定义规则（边缘直接拦截）**：
+     1. 进入 Cloudflare 域名控制台左侧 **Security → WAF → Custom rules** → 点击 **Create rule**。
+     2. 添加两条 **AND** 条件：
+        - 第一条：`Field` 选 **Hostname**，`Operator` 选 **equals**，`Value` 填你的域名（例如 `hg.example.com`）
+        - 点击 **And**，添加第二条：`Field` 选 **User Agent**，`Operator` 选 **does not contain**，`Value` 填你的 `APP_SECRET` 暗号
+     3. **Then take action...**：选择 **Block（阻止）**，点击 **Deploy** 保存生效。
+   - **开启机器人对抗模式（Bot Fight Mode）**：
+     - 进入 **Security → Bots**，开启 **Bot Fight Mode**，进一步拦截自动化爬虫与扫描流量。

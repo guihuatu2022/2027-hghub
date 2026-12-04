@@ -27,10 +27,12 @@ mkdir -p "$W"/{compiled-res,gen,classes,dex}
 LINE1_URL="${LINE1_URL:-https://your-domain.com}"
 LINE2_URL="${LINE2_URL:-}"
 LINE3_URL="${LINE3_URL:-}"
+APP_SECRET="${APP_SECRET:-}"
 # 转义成 Java 字符串字面量（防引号/反斜杠破坏代码）
 LINE1_URL_JAVA=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1])[1:-1])' "$LINE1_URL")
 LINE2_URL_JAVA=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1])[1:-1])' "$LINE2_URL")
 LINE3_URL_JAVA=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1])[1:-1])' "$LINE3_URL")
+APP_SECRET_JAVA=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1])[1:-1])' "$APP_SECRET")
 
 mkdir -p "$W/gen/com/hghub/huangguo"
 cat > "$W/gen/com/hghub/huangguo/BuildConfig.java" <<EOF
@@ -41,10 +43,11 @@ public final class BuildConfig {
     public static final String BUILD_TYPE = "debug";
     public static final int VERSION_CODE = 1209;
     public static final String VERSION_NAME = "1.2.0.9";
-    // 三条入口线路，构建时由环境变量 LINE1_URL/LINE2_URL/LINE3_URL 注入。
+    // 三条入口线路与暗号，构建时由环境变量 LINE1_URL/LINE2_URL/LINE3_URL/APP_SECRET 注入。
     public static final String LINE1_URL = "$LINE1_URL_JAVA";
     public static final String LINE2_URL = "$LINE2_URL_JAVA";
     public static final String LINE3_URL = "$LINE3_URL_JAVA";
+    public static final String APP_SECRET = "$APP_SECRET_JAVA";
 }
 EOF
 

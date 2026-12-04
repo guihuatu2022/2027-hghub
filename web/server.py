@@ -4,10 +4,12 @@
 纯 Python 3 标准库 + 系统自带的 openssl 命令行，无第三方 pip 依赖。
 
 环境变量：
-  HOST          监听地址（默认 0.0.0.0）
-  PORT          监听端口（默认 8080）
-  UPSTREAM      上游站点（默认 https://huangguoai.com）
-  IMG_CACHE_MB  封面内存缓存上限，单位 MB（默认 24）
+  HOST            监听地址（默认 0.0.0.0）
+  PORT            监听端口（默认 8080）
+  UPSTREAM        上游站点（默认 https://huangguoai.com）
+  IMG_CACHE_MB    封面内存缓存上限，单位 MB（默认 24）
+  DISABLE_WEB_UI  是否禁止直接访问网页端（1/true/yes 开启，默认 1）
+  APP_SECRET      专属 App 暗号（默认空；非空时除 /health 与 /robots.txt 外校验 User-Agent）
 """
 
 from collections import OrderedDict
@@ -29,6 +31,9 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8080"))
 UPSTREAM = os.environ.get("UPSTREAM", "https://huangguoai.com").rstrip("/")
 IMG_CACHE_BYTES = max(1, int(os.environ.get("IMG_CACHE_MB", "24"))) * 1024 * 1024
+DISABLE_WEB_UI = os.environ.get("DISABLE_WEB_UI", "1").strip().lower() in ("1", "true", "yes")
+APP_SECRET = os.environ.get("APP_SECRET", "").strip()
+ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
@@ -335,6 +340,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.info("%s - %s", self.address_string(), fmt % args)
 
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, x-cdn-auth, Range")
@@ -351,14 +360,25 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        if content_type:
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         if cache_control:
             self.send_header("Cache-Control", cache_control)
+        self._send_security_headers()
         self._send_cors_headers()
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command != "HEAD" and body:
             self.wfile.write(body)
+
+    def _send_empty(self, status: int) -> None:
+        self._send(status, b"", content_type="text/plain", cache_control="no-store")
+
+    def _check_app_secret(self, path: str) -> bool:
+        if not APP_SECRET or path in ("/health", "/robots.txt"):
+            return True
+        ua = self.headers.get("User-Agent") or ""
+        return APP_SECRET in ua
 
     def _json(self, status: int, obj, cache_control: str = "no-store") -> None:
         self._send(
@@ -401,6 +421,10 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_OPTIONS(self):
+        path = urllib.parse.urlparse(self.path).path
+        if not self._check_app_secret(path):
+            self._send_empty(403)
+            return
         self._send(204, b"")
 
     def do_GET(self):
@@ -408,7 +432,22 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/health":
+            self._json(200, {"status": "ok"}, cache_control="no-store")
+            return
+
+        if path == "/robots.txt":
+            self._send(200, ROBOTS_TXT, content_type="text/plain", cache_control="public, max-age=86400")
+            return
+
+        if not self._check_app_secret(path):
+            self._send_empty(403)
+            return
+
         if path in ("/", "/index.html"):
+            if DISABLE_WEB_UI:
+                self._send_empty(404)
+                return
             try:
                 with open(INDEX_PATH, "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8", cache_control="no-cache")
@@ -417,6 +456,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/hls.min.js":
+            if DISABLE_WEB_UI:
+                self._send_empty(404)
+                return
             try:
                 with open(HLS_PATH, "rb") as f:
                     self._send(
@@ -427,10 +469,6 @@ class Handler(BaseHTTPRequestHandler):
                     )
             except FileNotFoundError:
                 self._json(404, {"status": 0, "msg": "hls.min.js not found"})
-            return
-
-        if path == "/health":
-            self._json(200, {"status": "ok"}, cache_control="no-store")
             return
 
         if path in ("/proxy", "/proxy/m3u8", "/proxy/key", "/proxy/ts"):
@@ -483,11 +521,20 @@ class Handler(BaseHTTPRequestHandler):
             self._proxy_upstream(target, cache_control="no-store")
             return
 
+        if DISABLE_WEB_UI:
+            self._send_empty(404)
+            return
         self._json(404, {"status": 0, "msg": "not found"})
+
+    do_HEAD = do_GET
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if not self._check_app_secret(path):
+            self._send_empty(403)
+            return
 
         if path == "/api/play":
             self._handle_api_play()
@@ -524,6 +571,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if DISABLE_WEB_UI:
+            self._send_empty(404)
+            return
         self._json(404, {"status": 0, "msg": "not found"})
 
     def _handle_api_play(self) -> None:
@@ -644,6 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Accept-Ranges", accept_ranges)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Accel-Buffering", "no")
+            self._send_security_headers()
             self._send_cors_headers()
             self.end_headers()
             headers_sent = True
@@ -740,7 +791,13 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
 
-    log.info("hghub listening on %s:%d", HOST, PORT)
+    log.info(
+        "hghub listening on %s:%d (disable_web_ui=%s, app_secret=%s)",
+        HOST,
+        PORT,
+        DISABLE_WEB_UI,
+        "enabled" if APP_SECRET else "disabled",
+    )
     try:
         server.serve_forever()
     finally:

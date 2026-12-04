@@ -21,6 +21,7 @@ android {
         buildConfigField("String", "LINE1_URL", "\"${project.findProperty("line1") ?: "https://your-domain.com"}\"")
         buildConfigField("String", "LINE2_URL", "\"${project.findProperty("line2") ?: ""}\"")
         buildConfigField("String", "LINE3_URL", "\"${project.findProperty("line3") ?: ""}\"")
+        buildConfigField("String", "APP_SECRET", "\"${project.findProperty("appSecret") ?: ""}\"")
     }
 
     buildTypes {

@@ -15,6 +15,10 @@ on:
         description: "备用线路 3（可选，留空不覆盖）"
         required: false
         default: ""
+      app_secret:
+        description: "服务端 APP_SECRET 暗号（留空则不注入）"
+        required: false
+        default: ""
 
 jobs:
   build-apk:
@@ -52,11 +56,13 @@ jobs:
           INPUT_LINE1: ${{ inputs.line1 }}
           INPUT_LINE2: ${{ inputs.line2 }}
           INPUT_LINE3: ${{ inputs.line3 }}
+          INPUT_APP_SECRET: ${{ github.event.inputs.app_secret }}
         run: |
           ARGS=("assembleDebug" "--no-daemon")
           if [ -n "$INPUT_LINE1" ]; then ARGS+=("-Pline1=$INPUT_LINE1"); fi
           if [ -n "$INPUT_LINE2" ]; then ARGS+=("-Pline2=$INPUT_LINE2"); fi
           if [ -n "$INPUT_LINE3" ]; then ARGS+=("-Pline3=$INPUT_LINE3"); fi
+          ARGS+=("-PappSecret=$INPUT_APP_SECRET")
           gradle "${ARGS[@]}"
 
       - name: Upload APK artifact

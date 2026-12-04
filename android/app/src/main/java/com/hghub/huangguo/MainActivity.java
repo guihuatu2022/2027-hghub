@@ -65,6 +65,18 @@ public class MainActivity extends Activity {
     // migrateLegacyPrefs）。优选 IP 缓存 pref_ip / pref_isp 不受影响。
     private static final String KEY_URL = "app_url_v2";
     private static final String LEGACY_KEY_URL = "app_url";
+    private static final String PREF_IP_BASE_UA =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36";
+
+    private static String appendAppSecret(String ua) {
+        String base = ua != null ? ua : "";
+        if (BuildConfig.APP_SECRET != null && !BuildConfig.APP_SECRET.isEmpty()) {
+            return base.isEmpty()
+                    ? ("HGClient/" + BuildConfig.APP_SECRET)
+                    : (base + " HGClient/" + BuildConfig.APP_SECRET);
+        }
+        return base;
+    }
 
     private WebView webView;
     // 1.2.0.5 优选 IP：cf.090227.xyz 上别人测好的 CF 优选 IP。
@@ -225,23 +237,6 @@ public class MainActivity extends Activity {
                 break;
             }
         }
-        String cachedIp = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pref_ip", null);
-        if (cachedIp != null && !cachedIp.isEmpty()) {
-            // 有缓存的优选 IP：直接用它秒开，后台再刷新
-            prefIp = cachedIp;
-            fetchPrefIpAsync(url, null);
-            loadBundledPage(url);
-        } else {
-            // 没缓存：先拉优选 IP（最多等约 3 秒），拿到后再加载首屏
-            fetchPrefIpAsync(url, new Runnable() {
-                @Override public void run() {
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() { loadBundledPage(url); }
-                    });
-                }
-            });
-        }
-
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);                       // hls.js 需要
         s.setDomStorageEnabled(true);                       // 登录/历史/收藏
@@ -256,6 +251,9 @@ public class MainActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setTextZoom(100);
+        if (BuildConfig.APP_SECRET != null && !BuildConfig.APP_SECRET.isEmpty()) {
+            s.setUserAgentString(appendAppSecret(s.getUserAgentString()));
+        }
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -353,6 +351,23 @@ public class MainActivity extends Activity {
                 webView.setVisibility(View.VISIBLE);
             }
         });
+
+        String cachedIp = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pref_ip", null);
+        if (cachedIp != null && !cachedIp.isEmpty()) {
+            // 有缓存的优选 IP：直接用它秒开，后台再刷新
+            prefIp = cachedIp;
+            fetchPrefIpAsync(url, null);
+            loadBundledPage(url);
+        } else {
+            // 没缓存：先拉优选 IP（最多等约 3 秒），拿到后再加载首屏
+            fetchPrefIpAsync(url, new Runnable() {
+                @Override public void run() {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { loadBundledPage(url); }
+                    });
+                }
+            });
+        }
     }
 
     /**
@@ -444,7 +459,7 @@ public class MainActivity extends Activity {
             sock.startHandshake();
             StringBuilder hb = new StringBuilder();
             hb.append("GET ").append(path).append(" HTTP/1.1\r\nHost: ").append(host).append("\r\n");
-            hb.append("User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36\r\n");
+            hb.append("User-Agent: ").append(appendAppSecret(PREF_IP_BASE_UA)).append("\r\n");
             hb.append("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
             try {
                 String ck = CookieManager.getInstance().getCookie("https://" + host);
