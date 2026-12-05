@@ -2,23 +2,6 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
-    inputs:
-      line1:
-        description: "主服务端地址（留空优先读取 Secret HG_LINE1_URL，再回退 build.gradle 默认值）"
-        required: false
-        default: ""
-      line2:
-        description: "备用线路 2（可选，留空不覆盖）"
-        required: false
-        default: ""
-      line3:
-        description: "备用线路 3（可选，留空不覆盖）"
-        required: false
-        default: ""
-      app_secret:
-        description: "服务端 APP_SECRET 暗号（留空优先读取 Secret HG_APP_SECRET，否则不注入）"
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -56,20 +39,12 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         env:
-          INPUT_LINE1: ${{ inputs.line1 }}
-          INPUT_LINE2: ${{ inputs.line2 }}
-          INPUT_LINE3: ${{ inputs.line3 }}
-          INPUT_APP_SECRET: ${{ github.event.inputs.app_secret }}
           SECRET_LINE1: ${{ secrets.HG_LINE1_URL }}
           SECRET_APP_SECRET: ${{ secrets.HG_APP_SECRET }}
         run: |
-          LINE1="${INPUT_LINE1:-$SECRET_LINE1}"
-          APP_SECRET="${INPUT_APP_SECRET:-$SECRET_APP_SECRET}"
           ARGS=("assembleDebug" "--no-daemon")
-          if [ -n "$LINE1" ]; then ARGS+=("-Pline1=$LINE1"); fi
-          if [ -n "$INPUT_LINE2" ]; then ARGS+=("-Pline2=$INPUT_LINE2"); fi
-          if [ -n "$INPUT_LINE3" ]; then ARGS+=("-Pline3=$INPUT_LINE3"); fi
-          if [ -n "$APP_SECRET" ]; then ARGS+=("-PappSecret=$APP_SECRET"); fi
+          if [ -n "$SECRET_LINE1" ]; then ARGS+=("-Pline1=$SECRET_LINE1"); fi
+          if [ -n "$SECRET_APP_SECRET" ]; then ARGS+=("-PappSecret=$SECRET_APP_SECRET"); fi
           gradle "${ARGS[@]}"
 
       - name: Upload APK artifact
