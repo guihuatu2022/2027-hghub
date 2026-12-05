@@ -2,13 +2,21 @@ package com.hghub.huangguo;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebResourceRequest;
@@ -116,8 +124,183 @@ public class MainActivity extends Activity {
         return false;
     }
     private FrameLayout fullscreenContainer;
+    private TextView fullscreenToast;
     private View customView;
+    private WebChromeClient webChromeClient;
     private WebChromeClient.CustomViewCallback customViewCallback;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideFullscreenToastTask = new Runnable() {
+        @Override public void run() {
+            if (fullscreenToast != null) fullscreenToast.setVisibility(View.GONE);
+        }
+    };
+
+    /** 全屏容器：在靠近屏幕边缘与底部控制栏之外拦截明确的上下/左右滑动手势。 */
+    private final class FullscreenFrameLayout extends FrameLayout {
+        private final float edgeIgnorePx;
+        private final float bottomIgnorePx;
+        private final float swipeThresholdPx;
+        private float downX;
+        private float downY;
+        private boolean tracking;
+        private boolean swiping;
+
+        FullscreenFrameLayout(Context context) {
+            super(context);
+            float density = context.getResources().getDisplayMetrics().density;
+            this.edgeIgnorePx = 38f * density;      // 左右边缘避让 38dp（36-40dp 区间）
+            this.bottomIgnorePx = 108f * density;   // 底部控制栏避让 108dp（96-120dp 区间）
+            this.swipeThresholdPx = 52f * density;  // 滑动触发阈值 52dp（48-56dp 区间）
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    tracking = false;
+                    swiping = false;
+                    if (ev.getPointerCount() > 1) return false;
+                    int w = getWidth();
+                    int h = getHeight();
+                    if (w <= 0 || h <= 0) return false;
+                    float x = ev.getX();
+                    float y = ev.getY();
+                    if (x < edgeIgnorePx || x > w - edgeIgnorePx || y > h - bottomIgnorePx) {
+                        return false;
+                    }
+                    downX = x;
+                    downY = y;
+                    tracking = true;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!tracking) return false;
+                    if (ev.getPointerCount() > 1) {
+                        tracking = false;
+                        return false;
+                    }
+                    float dx = ev.getX() - downX;
+                    float dy = ev.getY() - downY;
+                    float adx = Math.abs(dx);
+                    float ady = Math.abs(dy);
+                    if ((ady > swipeThresholdPx && ady > adx * 1.5f)
+                            || (adx > swipeThresholdPx && adx > ady * 1.5f)) {
+                        swiping = true;
+                        return true;
+                    }
+                    if (adx > swipeThresholdPx && ady > swipeThresholdPx) {
+                        tracking = false;
+                    }
+                    return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    tracking = false;
+                    swiping = false;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    return tracking;
+                case MotionEvent.ACTION_MOVE:
+                    if (!tracking) return false;
+                    if (ev.getPointerCount() > 1) {
+                        tracking = false;
+                        swiping = false;
+                        return false;
+                    }
+                    float mdx = ev.getX() - downX;
+                    float mdy = ev.getY() - downY;
+                    float madx = Math.abs(mdx);
+                    float mady = Math.abs(mdy);
+                    if (!swiping && ((mady > swipeThresholdPx && mady > madx * 1.5f)
+                            || (madx > swipeThresholdPx && madx > mady * 1.5f))) {
+                        swiping = true;
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    boolean active = swiping || tracking;
+                    tracking = false;
+                    swiping = false;
+                    if (!active) return false;
+                    float dx = ev.getX() - downX;
+                    float dy = ev.getY() - downY;
+                    float adx = Math.abs(dx);
+                    float ady = Math.abs(dy);
+                    if (ady > swipeThresholdPx && ady > adx * 1.5f) {
+                        dispatchFullscreenSwipe(dy < 0 ? "nextEp" : "prevEp");
+                        return true;
+                    }
+                    if (adx > swipeThresholdPx && adx > ady * 1.5f) {
+                        dispatchFullscreenSwipe(dx < 0 ? "nextDrama" : "prevDrama");
+                        return true;
+                    }
+                    return false;
+                case MotionEvent.ACTION_CANCEL:
+                    tracking = false;
+                    swiping = false;
+                    return false;
+                default:
+                    return super.onTouchEvent(ev);
+            }
+        }
+    }
+
+    private final class HGNativeBridge {
+        @JavascriptInterface
+        public void showFullscreenToast(final String msg) {
+            if (msg == null || msg.trim().isEmpty()) return;
+            MainActivity.this.showFullscreenToast(msg.trim());
+        }
+    }
+
+    private TextView createFullscreenToast() {
+        float density = getResources().getDisplayMetrics().density;
+        TextView tv = new TextView(this);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(14f);
+        tv.setSingleLine(true);
+        tv.setMaxWidth((int) (280 * density));
+        int hPad = (int) (16 * density);
+        int vPad = (int) (8 * density);
+        tv.setPadding(hPad, vPad, hPad, vPad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xCC141419);
+        bg.setCornerRadius(20f * density);
+        bg.setStroke((int) Math.max(1f, density), 0x44FFFFFF);
+        tv.setBackground(bg);
+        tv.setElevation(8f * density);
+        tv.setVisibility(View.GONE);
+        return tv;
+    }
+
+    private void showFullscreenToast(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (fullscreenToast == null || customView == null) return;
+                mainHandler.removeCallbacks(hideFullscreenToastTask);
+                fullscreenToast.setText(msg);
+                fullscreenToast.setVisibility(View.VISIBLE);
+                fullscreenToast.bringToFront();
+                mainHandler.postDelayed(hideFullscreenToastTask, 1800);
+            }
+        });
+    }
+
+    private void dispatchFullscreenSwipe(final String action) {
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override public void run() {
+                webView.evaluateJavascript(
+                        "window.__hgFullscreenSwipe && window.__hgFullscreenSwipe('" + action + "');",
+                        null);
+            }
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -220,8 +403,16 @@ public class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        fullscreenContainer = new FrameLayout(this);
+        fullscreenContainer = new FullscreenFrameLayout(this);
         fullscreenContainer.setVisibility(View.GONE);
+        fullscreenToast = createFullscreenToast();
+        float density = getResources().getDisplayMetrics().density;
+        FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        toastLp.topMargin = (int) (48 * density);
+        fullscreenContainer.addView(fullscreenToast, toastLp);
         root.addView(fullscreenContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -263,6 +454,7 @@ public class MainActivity extends Activity {
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
+        webView.addJavascriptInterface(new HGNativeBridge(), "HGNative");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -334,7 +526,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        webView.setWebChromeClient(new WebChromeClient() {
+        webChromeClient = new WebChromeClient() {
             @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
                 if (customView != null) {
@@ -345,9 +537,13 @@ public class MainActivity extends Activity {
                 customViewCallback = callback;
                 webView.setVisibility(View.GONE);
                 fullscreenContainer.setVisibility(View.VISIBLE);
-                fullscreenContainer.addView(view, new FrameLayout.LayoutParams(
+                fullscreenContainer.addView(view, 0, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
+                if (fullscreenToast != null) {
+                    fullscreenToast.setVisibility(View.GONE);
+                    fullscreenToast.bringToFront();
+                }
             }
 
             @Override
@@ -357,13 +553,19 @@ public class MainActivity extends Activity {
                 }
                 fullscreenContainer.removeView(customView);
                 customView = null;
+                mainHandler.removeCallbacks(hideFullscreenToastTask);
+                if (fullscreenToast != null) {
+                    fullscreenToast.setVisibility(View.GONE);
+                }
                 fullscreenContainer.setVisibility(View.GONE);
                 if (customViewCallback != null) {
                     customViewCallback.onCustomViewHidden();
+                    customViewCallback = null;
                 }
                 webView.setVisibility(View.VISIBLE);
             }
-        });
+        };
+        webView.setWebChromeClient(webChromeClient);
 
         if (prefIpEnabled) {
             String cachedIp = prefs.getString("pref_ip", null);
@@ -642,8 +844,12 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (customView != null) {
-            // 正在全屏播视频：先退出全屏
-            new WebChromeClient().onHideCustomView();
+            // 正在全屏播视频：调用真实 WebChromeClient 实例退出全屏
+            if (webChromeClient != null) {
+                webChromeClient.onHideCustomView();
+            } else if (customViewCallback != null) {
+                customViewCallback.onCustomViewHidden();
+            }
             return;
         }
         if (webView != null && webView.canGoBack()) {
