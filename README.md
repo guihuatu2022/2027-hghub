@@ -1,10 +1,10 @@
 # HGhub Clone
 
-HGhub Clone 是一个短剧点播与浏览应用，包含**轻量化服务端**（提供网页前端、上游接口反代、封面图解密及播放流代理）和**安卓客户端**（WebView 离线壳工程，支持云端一键构建 APK）。
+HGhub Clone 是一个短剧点播与浏览应用，包含**轻量化单进程服务端**（Python 标准库 + `openssl`，提供接口反代、封面解密及播放流代理）和**安卓客户端**（离线内置前端资源、全屏手势切集/切剧，支持 GitHub Actions 云端一键打包并自动发布 Release）。
 
 ---
 
-## 一、推送代码并构建服务端 Docker 镜像
+## 一、推送代码并自动构建服务端镜像（GHCR）
 
 1. 在 GitHub 创建一个仓库，并将本项目完整推送到 `main` 或 `master` 分支：
    ```bash
@@ -15,48 +15,34 @@ HGhub Clone 是一个短剧点播与浏览应用，包含**轻量化服务端**�
    git remote add origin https://github.com/<你的GitHub用户名>/<仓库名>.git
    git push -u origin main
    ```
-2. 推送后，GitHub 会自动运行工作流 `.github/workflows/docker-publish.yml`，在云端构建 `linux/amd64` 架构的 Docker 镜像并推送到 GitHub Container Registry（`ghcr.io`）。
-   - 如需手动触发构建：进入 GitHub 仓库页面的 **Actions** → 左侧选择 **Build and Push Docker Image** → 点击右侧 **Run workflow**。
-3. 构建成功后，镜像地址为：
+2. 推送后，GitHub 会自动触发工作流 `.github/workflows/docker-publish.yml`，在云端构建 `linux/amd64` 架构的 Docker 镜像并推送至 GitHub Container Registry（GHCR）：
    ```text
    ghcr.io/<你的GitHub用户名>/<仓库名>:latest
    ```
-   > **注意**：`ghcr.io` 仓库名必须全部小写（工作流已自动转换）。
-4. **配置镜像拉取权限（Public / Private）**：
-   - **推荐设为 Public（免凭证拉取）**：打开你的 GitHub 仓库主页 → 点击右侧栏 **Packages** → 点进刚生成的镜像包 → 右侧点击 **Package settings** → 滑到页面底部 **Danger Zone** → 点击 **Change visibility** → 选择 **Public** 并确认。
-   - **如果必须保持 Private**：需在 GitHub 账号 **Settings → Developer settings → Personal access tokens (classic)** 创建一个带 `read:packages` 权限的 Token，之后在容器平台添加外部镜像仓库凭证（Registry: `ghcr.io`，Username: 你的 GitHub 用户名，Password: 该 Token）。
+   > **说明**：`ghcr.io` 仓库名必须全部小写（工作流已自动转换）；也可进入 GitHub 仓库 **Actions → Build and Push Docker Image → Run workflow** 手动触发。
+3. **配置镜像拉取权限（Public / Private）**：
+   - **推荐设为 Public（免凭证拉取）**：打开仓库主页 → 右侧 **Packages** → 进入生成的镜像包 → **Package settings** → 页面底部 **Danger Zone → Change visibility** → 选择 **Public**。
+   - **如果保持 Private**：在 GitHub 账号 **Settings → Developer settings → Personal access tokens (classic)** 创建一个带 `read:packages` 权限的 Token，随后在容器平台添加外部镜像仓库凭证（Registry：`ghcr.io`，Username：你的 GitHub 用户名，Password：该 Token）。
 
 ---
 
-## 二、部署到免费容器平台
+## 二、部署服务端与环境变量配置（Northflank / Scaleway）
 
-服务端容器监听 `0.0.0.0:8080`，健康检查路径为 `/health`。下面任选一个平台部署即可。
+服务端容器监听 `0.0.0.0:8080`，健康检查路径为 `/health`（正常返回 `HTTP 200` 及 `{"status": "ok"}`）。以下任选一个容器平台部署即可。
 
-### 方案 A：Scaleway Serverless Containers
+### 关键环境变量说明
 
-1. 登录 [Scaleway 控制台](https://console.scaleway.com/)，进入左侧 **Serverless → Containers**，点击 **Create namespace** 创建一个命名空间（区域可按网络情况选择，如 `fr-par`）。
-2. 进入命名空间，点击 **Deploy container**：
-   - **Container Registry**：选择 **External**，**Image URL** 填写：
-     ```text
-     ghcr.io/<你的GitHub用户名>/<仓库名>:latest
-     ```
-     （若镜像为 Private，在此处选择你提前配置好的 `ghcr.io` Secret。）
-   - **Container name**：自定义英文名称（如 `hghub`）。
-   - **Port**：填写 `8080`。
-3. **Resources（资源配置）与 Scaling（扩缩容）**：
-   - **最小配置**：`128 MB` 内存 / `70 mvCPU`（可运行，高并发加载封面时建议用推荐配置）。
-   - **推荐配置**：`256 MB` 内存 / `140 mvCPU`（稳定流畅，仍在免费额度范围内）。
-   - **Scaling**：
-     - **Min scale**：`0`（无访问自动休眠以节省额度；如希望零冷启动延时可设为 `1`）
-     - **Max scale**：`1`
-4. **Environment variables（环境变量）**：
-   - ⚠️ **重要提醒：千万不要手动添加或填写 `PORT` 环境变量！** Scaleway 平台会自动注入 `PORT` 并接管端口探测，手动填写 `PORT` 会导致容器启动失败或健康检查超时。
-   - 其他变量无需额外设置（默认配置即可直接运行）。
-5. 点击 **Deploy container**，等待状态变为绿色 **Ready**。点击生成的默认 Endpoint 链接并在末尾加上 `/health`，看到返回 `{"status": "ok"}` 即部署成功。
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DISABLE_WEB_UI` | `1`（默认开启隐藏） | 设为 `1` / `true` / `yes` 时隐藏网页端，访问 `/`、`/index.html`、`/hls.min.js` 直接返回空白 `404`，仅保留 `/health`、`/robots.txt` 以及供 App 调用的 `/api/*`、`/proxy/*`；设为 `0`（或显式设为空字符串）时开启网页版，便于浏览器调试。 |
+| `APP_SECRET` | 空（不校验） | 接口访问暗号（如 `your-secret-token`）。配置非空值后，除 `/health` 与 `/robots.txt` 外的所有请求均需在 `User-Agent` 中携带 `HGClient/<APP_SECRET>`，否则服务端直接拦截并返回空白 `403`；`/health` 健康检查接口不受影响。 |
+| `UPSTREAM` | `https://huangguoai.com` | 上游数据源站点地址。 |
+| `IMG_CACHE_MB` | `24` | 解密后封面图的内存 LRU 缓存上限（单位 MB）。 |
+| `HOST` / `PORT` | `0.0.0.0` / `8080` | 监听地址与端口（⚠️ **Scaleway 平台不要手动填写 `PORT`**，平台会自动注入）。 |
 
----
+> 服务端已默认提供 `GET /robots.txt`（全站 `Disallow: /`），并在所有响应中统一附带 `X-Robots-Tag: noindex, nofollow, noarchive` 与 `X-Content-Type-Options: nosniff` 响应头，防止搜索引擎收录与 MIME 嗅探。
 
-### 方案 B：Northflank（Sandbox 免费版）
+### 方案 A：Northflank（Sandbox 免费版）
 
 1. 登录 [Northflank 控制台](https://app.northflank.com/)，创建一个 **Project**（计费方案选择免费 **Sandbox**）。
 2. 在项目内点击 **Create new service** → 类型选择 **Deployment**：
@@ -70,106 +56,81 @@ HGhub Clone 是一个短剧点播与浏览应用，包含**轻量化服务端**�
    - **推荐配置**：`512 MB` 内存 / `0.2 vCPU`（`nf-compute-20`）。
 4. **Networking（端口配置）**：
    - 添加端口：`Port` 填 `8080`，`Protocol` 选 `HTTP`，勾选 **Publicly expose this port**。
-5. **Health checks（健康检查，可选）**：
+5. **Environment variables（环境变量）**：
+   - 按需添加 `DISABLE_WEB_UI`（例如 `1` 关闭网页端，或 `0` 临时开启网页端）与 `APP_SECRET`（例如 `your-secret-token`，不校验可留空）。
+6. **Health checks（健康检查，可选）**：
    - 添加 `Liveness` / `Readiness` 探针，类型选 `HTTP`，路径填 `/health`，端口填 `8080`。
-6. 点击 **Create service** 等待状态变为 **Running**，通过页面生成的访问域名打开 `/health` 验证返回 `{"status": "ok"}`。
+7. 点击 **Create service** 等待状态变为 **Running**，打开默认域名 `/health` 返回 `{"status": "ok"}` 即部署成功。
+
+### 方案 B：Scaleway Serverless Containers
+
+1. 登录 [Scaleway 控制台](https://console.scaleway.com/)，进入 **Serverless → Containers**，点击 **Create namespace** 创建命名空间（如 `fr-par`）。
+2. 点击 **Deploy container**：
+   - **Container Registry**：选择 **External**，**Image URL** 填写 `ghcr.io/<你的GitHub用户名>/<仓库名>:latest`（Private 镜像需选择对应的 `ghcr.io` Secret）。
+   - **Container name**：自定义名称（如 `hghub`）；**Port**：填写 `8080`。
+   - **Resources & Scaling**：建议 `256 MB` / `140 mvCPU`（最小 `128 MB` / `70 mvCPU`），`Min scale` 设为 `0`（省额度）或 `1`（零冷启动），`Max scale` 设为 `1`。
+   - **Environment variables**：按需添加 `DISABLE_WEB_UI` 与 `APP_SECRET`；⚠️ **千万不要手动添加 `PORT` 变量**。
+3. 点击 **Deploy container**，待状态变为绿色 **Ready** 后访问 `<Endpoint>/health` 验证返回 `{"status": "ok"}`。
 
 ---
 
-## 三、绑定域名与配置 Cloudflare CDN（全站 HTTPS）
+## 三、域名绑定与 Cloudflare 解析建议
 
-接入 Cloudflare 可提供全站 HTTPS、隐藏容器平台原始域名，并利用边缘缓存加速静态脚本与解密后的封面图。
-
-### 1. 绑定自定义域名（CNAME）
-
-1. **在容器平台添加自定义域名**：
-   - **Scaleway**：进入容器详情页 → **Endpoints** → **Add endpoint**，填入你的域名（如 `hg.example.com`），记下平台给出的目标 CNAME 地址（如 `xxxx.functions.fnc.fr-par.scw.cloud`）。
-   - **Northflank**：进入 Service → **Networking / Domains** → **Add custom domain**，填入你的域名，按页面提示记下对应的目标域名或验证记录。
-2. **在 Cloudflare 添加 DNS 解析**：
-   - 登录 [Cloudflare 控制台](https://dash.cloudflare.com/) → 进入你的域名 → 左侧点击 **DNS → Records** → **Add record**。
-   - **Type**：选择 `CNAME`
-   - **Name**：填写子域名前缀（例如 `hg`）
-   - **Target**：粘贴容器平台给出的目标域名
-   - **Proxy status**：保持开启 **Proxied（橙色云朵）**，点击 **Save**。
-   - 回到容器平台确认域名证书校验通过。
-
-### 2. 配置 SSL/TLS 模式为 Full
-
-1. 在 Cloudflare 域名控制台左侧点击 **SSL/TLS → Overview**。
-2. 将加密模式设为 **Full**（或 **Full (strict)**）。
-   > ⚠️ **切勿选择 Flexible**，否则会导致容器平台 HTTPS 重定向循环或 525/526 报错。
-
-### 3. 配置 Cache Rules（对 `/proxy/ts` 和 `/api/*` 设为 Bypass Cache）
-
-服务端默认已对 `/hls.min.js` 和 `/proxy/img` 下发 24 小时缓存头，为避免视频分片和动态接口被 Cloudflare 缓存或占用缓存配额，请添加如下缓存旁路规则：
-
-1. 在 Cloudflare 域名控制台左侧点击 **Caching → Cache Rules** → 点击 **Create rule**。
-2. **Rule name**：填写 `Bypass API and TS Proxy`。
-3. **When incoming requests match...**：选择 **Custom filter expression**，添加两条 **OR** 条件：
-   - 第一条：`Field` 选 **URI Path**，`Operator` 选 **starts with**，`Value` 填 `/proxy/ts`
-   - 点击右侧 **Or**，添加第二条：`Field` 选 **URI Path**，`Operator` 选 **starts with**，`Value` 填 `/api/`
-4. **Then...（Cache eligibility）**：选择 **Bypass cache**。
-5. 点击 **Deploy** 保存并生效。
+1. **绑定自定义域名**：
+   - **Northflank**：进入 Service → **Networking / Domains** → **Add custom domain**，填入你的域名（如 `https://your-domain.com` 对应的域名），按页面提示获取目标 CNAME 或验证记录。
+   - **Scaleway**：进入容器详情页 → **Endpoints** → **Add endpoint**，填入域名并记录平台给出的目标 CNAME 地址。
+2. **Cloudflare DNS 解析配置（重要建议）**：
+   - 登录 [Cloudflare 控制台](https://dash.cloudflare.com/) → 进入域名 → **DNS → Records** → 添加 `CNAME` 记录指向容器平台目标域名。
+   - **国内直连建议保持“仅 DNS（DNS only / 灰云）”**：关闭 Cloudflare 代理（灰云状态），让 App 与用户直接连接容器平台分配的域名与证书，可避免 Cloudflare 代理节点波动、地区阻断或质询对国内直连造成 `Failed to fetch` / 超时影响。
+   - **若你仍决定开启代理（Proxied / 橙色云朵）**：
+     - **SSL/TLS → Overview** 必须设为 **Full** 或 **Full (strict)**（切勿选 Flexible，以免重定向循环）。
+     - 在 **Caching → Cache Rules** 为 `URI Path starts with /proxy/ts` 或 `/api/` 添加 **Bypass cache** 规则。
+     - 如需在边缘配合 `APP_SECRET` 拦截，可在 **Security → WAF → Custom rules** 添加 `Hostname equals <你的域名>` 且 `User Agent does not contain <your-secret-token>` 时执行 **Block**（注意：开启 **Bot Fight Mode** 可能会误伤部分移动端直连流量，请结合实际网络环境决定是否开启）。
 
 ---
 
-## 四、构建并安装安卓 APK
+## 四、安卓 APK 云端一键打包（GitHub Actions）
 
-安卓端通过 GitHub Actions 云端编译，无需在本地安装 Android Studio 或 JDK。
+安卓端通过 `.github/workflows/build-apk.yml` 在云端自动同步 `web/` 静态资源、编译 APK 并发布到 Releases，无需本地安装 Android Studio 或 JDK。
 
-### 方式一：永久修改默认域名（推荐）
+### 1. 配置 Repository Secrets（首次或更换配置时）
 
-1. 打开文件 `android/app/build.gradle`，找到第 21–23 行：
-   ```kotlin
-   buildConfigField("String", "LINE1_URL", "\"${project.findProperty("line1") ?: "https://your-domain.com"}\"")
-   buildConfigField("String", "LINE2_URL", "\"${project.findProperty("line2") ?: ""}\"")
-   buildConfigField("String", "LINE3_URL", "\"${project.findProperty("line3") ?: ""}\"")
-   ```
-2. 将 `LINE1_URL` 默认值中的 `https://your-domain.com` 替换为你的 Cloudflare HTTPS 域名（**不要加末尾斜杠**），如有备用域名可填入 `LINE2_URL` / `LINE3_URL`，例如：
-   ```kotlin
-   buildConfigField("String", "LINE1_URL", "\"${project.findProperty("line1") ?: "https://hg.example.com"}\"")
-   buildConfigField("String", "LINE2_URL", "\"${project.findProperty("line2") ?: ""}\"")
-   buildConfigField("String", "LINE3_URL", "\"${project.findProperty("line3") ?: ""}\"")
-   ```
-3. 提交并推送该修改到 GitHub。
+打开你的 GitHub 仓库页面，进入 **Settings → Secrets and variables → Actions → Repository secrets**，点击 **New repository secret** 添加以下配置：
 
-### 方式二：在 GitHub Actions 页面临时指定域名并构建
+| Secret 名称 | 是否必填 | 说明与示例 |
+| --- | --- | --- |
+| `HG_LINE1_URL` | 推荐配置 | 你的服务端 HTTPS 域名（如 `https://your-domain.com`，**末尾不要加 `/` 斜杠**）。未配置时将回退使用 `android/app/build.gradle` 中的默认值。 |
+| `HG_APP_SECRET` | 按需配置 | 客户端暗号，需与服务端环境变量 `APP_SECRET` **完全一致**（如 `your-secret-token`）。若服务端未开启 `APP_SECRET`，留空或不添加即可。 |
 
-1. 打开你的 GitHub 仓库页面，点击顶部 **Actions**。
-2. 在左侧工作流列表中选择 **Build Android APK**（对应 `.github/workflows/build-apk.yml`）。
-3. 点击右侧 **Run workflow** 下拉菜单：
-   - 若已按“方式一”修改并提交了 `android/app/build.gradle`，三个输入框全部留空即可。
-   - 若未修改代码，可在第一个输入框 **`主服务端地址`**（对应 `line1` 参数）中直接填入你的域名，例如 `https://hg.example.com`。
-4. 点击绿色的 **Run workflow** 按钮，等待约 1–3 分钟完成构建。
+### 2. 一键触发打包
 
-### 下载与安装
+1. 打开 GitHub 仓库顶部 **Actions**。
+2. 左侧选择 **Build Android APK**。
+3. 点击右侧 **Run workflow** 按钮即可**直接一键运行**（工作流已移除手动输入框弹窗，会自动读取上述 Repository Secrets）。
+4. 等待约 1–3 分钟完成构建。
 
-1. 构建任务显示绿色对勾 ✅ 后，点击进入该次运行详情页。
-2. 滚动到页面底部的 **Artifacts** 区域，点击 **`HGhub-apk`** 下载压缩包。
-3. 解压得到 `app-debug.apk`（已包含调试签名，可直接安装），发送到安卓手机并允许“安装未知来源应用”即可安装使用。
+### 3. 下载安装产物
+
+- **方式一：GitHub Releases 下载（推荐）**：
+  - 构建成功后，工作流会自动在仓库右侧 **Releases** 生成以日期和运行号命名的发布版本（标签格式为 `apk-YYYYMMDD-<run_number>`），附件名为 `HGhub-apk-YYYYMMDD-<run_number>.apk`，直接下载安装即可。
+- **方式二：Actions Artifacts 下载**：
+  - 进入本次构建详情页底部 **Artifacts** 区域，下载 **`HGhub-apk`** 压缩包，解压后得到 `app-debug.apk`（已带调试签名，手机开启“允许安装未知来源应用”即可安装）。
 
 ---
 
-## 五、安全加固（仅限 App 访问）
+## 五、安卓 App 核心特性与使用说明
 
-为彻底防止网页端被浏览器直接打开、被搜索引擎收录或被扫描器/爬虫滥用，服务端与客户端已内置“仅限 App 访问 + 防爬虫”双层防护（同时保留 `/health` 供容器平台探活，以及 `/robots.txt` 禁止收录）：
-
-1. **配置服务端环境变量（Northflank / Scaleway）**：
-   - 在容器平台的 **Environment variables** 中新增 `APP_SECRET=<自定义随机暗号>`（建议使用 16 位以上随机字母数字字符串，切勿泄露或硬编码进代码库）。
-   - `DISABLE_WEB_UI` 默认为 `1`（开启状态）：访问 `/`、`/index.html`、`/hls.min.js` 会直接返回空白 `404`。如临时需要用浏览器调试网页端，可手动添加 `DISABLE_WEB_UI=0`（调试完成后请移除或改回 `1`）。
-   - 配置 `APP_SECRET` 后，除 `/health` 与 `/robots.txt` 外，所有未在 `User-Agent` 中携带该暗号的请求都会被服务端直接拦截并返回空白 `403`。
-
-2. **在 GitHub Actions 打包时注入一致的暗号**：
-   - 进入 GitHub 仓库页面的 **Actions → Build Android APK → Run workflow**。
-   - 在 **`app_secret`** 输入框中填入与服务端环境变量 `APP_SECRET` **完全一致**的暗号（留空则不注入）。
-   - 编译完成后，客户端 WebView 与优选 IP 请求通道会自动在 `User-Agent` 末尾拼接 `HGClient/<APP_SECRET>`。
-
-3. **在 Cloudflare 配置 WAF 双层拦截与机器人对抗**：
-   - **WAF 自定义规则（边缘直接拦截）**：
-     1. 进入 Cloudflare 域名控制台左侧 **Security → WAF → Custom rules** → 点击 **Create rule**。
-     2. 添加两条 **AND** 条件：
-        - 第一条：`Field` 选 **Hostname**，`Operator` 选 **equals**，`Value` 填你的域名（例如 `hg.example.com`）
-        - 点击 **And**，添加第二条：`Field` 选 **User Agent**，`Operator` 选 **does not contain**，`Value` 填你的 `APP_SECRET` 暗号
-     3. **Then take action...**：选择 **Block（阻止）**，点击 **Deploy** 保存生效。
-   - **开启机器人对抗模式（Bot Fight Mode）**：
-     - 进入 **Security → Bots**，开启 **Bot Fight Mode**，进一步拦截自动化爬虫与扫描流量。
+1. **全屏播放手势操作**：
+   - 在播放页点击视频全屏按钮进入全屏后，在屏幕中上部区域支持以下手势：
+     - **上下滑动切换集数**：手指向上滑切换**下一集**，向下滑切换**上一集**。
+     - **左右滑动切换短剧**：手指向左滑切换当前列表的**下一部短剧**，向右滑切换**上一部短剧**（切剧后自动从第 1 集起播，支持首页、分类、榜单、搜索、收藏及历史列表）。
+   - **防误触与状态提示**：
+     - 自动避让左右边缘 **`38dp`**（避免与安卓系统侧滑返回冲突）及底部 **`108dp`** 控制栏与进度条区域。
+     - 滑动距离需超过 **`52dp`** 且主方向位移明显大于另一方向（`1.5` 倍以上）才触发。
+     - 切集与切剧期间复用 `hls.js` 实例，**保持全屏不退出**，并在屏幕顶部短暂弹出原生轻提示（显示当前集数、新剧名，或在首集/末集/列表首尾时提示边界）。
+2. **网络与离线资源优化**：
+   - **默认直连**：App 冷启动默认关闭优选 IP（`prefIpEnabled = false`），直接走常规 HTTPS 请求；如确有需要，可在 App 内“我的 → 设置”手动开启优选 IP（下次启动生效）。
+   - **本地内置 `hls.min.js`**：打包时已同步 `web/index.html` 与 `web/hls.min.js` 至安卓 `assets`，客户端会本地拦截 `/hls.min.js` 请求直接返回内置脚本，即使服务端设置 `DISABLE_WEB_UI=1` 且无外网 CDN 也能正常起播。
+   - **禁用系统备份**：已配置 `android:allowBackup="false"`，防止卸载重装后系统自动恢复旧域名或旧缓存配置。
+3. **升级安装提醒**：
+   - 当你修改了后端域名（`HG_LINE1_URL`）或变更了暗号（`HG_APP_SECRET`）并重新云端打包后，**建议先卸载手机上的旧版 App，再安装新版 APK**，避免残留的本地状态干扰新配置。
