@@ -18,7 +18,7 @@ android {
         // 改成你自己的域名（不要加末尾斜杠）。如有备用域名可填入 line2 / line3，没有留空 "" 即可。
         // 也可在 GitHub Actions 手动构建时直接输入 line1 覆盖，无需改文件。
         // =====================================================================
-        buildConfigField("String", "LINE1_URL", "\"${project.findProperty("line1") ?: "https://your-domain.com"}\"")
+        buildConfigField("String", "LINE1_URL", "\"${project.findProperty("line1") ?: "https://hg.since.cc.cd"}\"")
         buildConfigField("String", "LINE2_URL", "\"${project.findProperty("line2") ?: ""}\"")
         buildConfigField("String", "LINE3_URL", "\"${project.findProperty("line3") ?: ""}\"")
         buildConfigField("String", "APP_SECRET", "\"${project.findProperty("appSecret") ?: ""}\"")

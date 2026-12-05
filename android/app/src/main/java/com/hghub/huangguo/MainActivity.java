@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -65,6 +66,7 @@ public class MainActivity extends Activity {
     // migrateLegacyPrefs）。优选 IP 缓存 pref_ip / pref_isp 不受影响。
     private static final String KEY_URL = "app_url_v2";
     private static final String LEGACY_KEY_URL = "app_url";
+    private static final String KEY_PREF_IP_ENABLED = "pref_ip_enabled";
     private static final String PREF_IP_BASE_UA =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36";
 
@@ -80,10 +82,9 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     // 1.2.0.5 优选 IP：cf.090227.xyz 上别人测好的 CF 优选 IP。
-    // WebView 打开三条线路的域名时，用优选 IP 建连、SNI 仍写该域名，
-    // 这样既走最快节点、证书校验也正常；拉不到就走 Cloudflare 默认节点。
+    // 默认关闭（直连）；仅当用户在设置里显式开启并写入 SharedPreferences 时启用。
     private volatile String prefIp = null;
-    private volatile boolean prefIpEnabled = true;
+    private volatile boolean prefIpEnabled = false;
     private volatile String baseUrl = null;
     // 1.2.0.9 线路状态（只在内存里，冷启动从第一条线重新开始）：
     private volatile int lineIndex = 0;              // 当前用第几条线路（0 起）
@@ -237,6 +238,10 @@ public class MainActivity extends Activity {
                 break;
             }
         }
+        // 同步读取优选 IP 开关（默认 false 走直连），避免首屏请求早于 onPageFinished 被误拦截
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        prefIpEnabled = prefs.getBoolean(KEY_PREF_IP_ENABLED, false);
+
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);                       // hls.js 需要
         s.setDomStorageEnabled(true);                       // 登录/历史/收藏
@@ -269,6 +274,8 @@ public class MainActivity extends Activity {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse local = interceptLocalAsset(request);
+                if (local != null) return local;
                 WebResourceResponse r = fetchViaPrefIp(request);
                 return r != null ? r : super.shouldInterceptRequest(view, request);
             }
@@ -276,24 +283,30 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                // 读网页设置里的优选 IP 开关 + 运营商，下次加载生效
+                // 同步网页设置里的优选 IP 开关 + 运营商到 SharedPreferences，下次冷启动生效
                 view.evaluateJavascript(
                         "(function(){try{return JSON.stringify({on:localStorage.getItem('hg_prefip'),isp:localStorage.getItem('hg_pref_isp')});}catch(e){return '{}';}})();",
                         new android.webkit.ValueCallback<String>() {
                             @Override
                             public void onReceiveValue(String v) {
                                 try {
-                                    if (v != null && v.contains("\"on\":\"false\"")) prefIpEnabled = false;
-                                    else if (v != null && v.contains("\"on\":\"true\"")) prefIpEnabled = true;
+                                    SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                                    if (v != null && v.contains("\"on\":\"false\"")) {
+                                        prefIpEnabled = false;
+                                        prefs.edit().putBoolean(KEY_PREF_IP_ENABLED, false).apply();
+                                    } else if (v != null && v.contains("\"on\":\"true\"")) {
+                                        prefIpEnabled = true;
+                                        prefs.edit().putBoolean(KEY_PREF_IP_ENABLED, true).apply();
+                                    }
                                     if (v != null) {
                                         Matcher im = Pattern.compile("\"isp\":\"(ct|cu|cmcc|auto)\"").matcher(v);
                                         if (im.find()) {
                                             String isp = im.group(1);
                                             if ("auto".equals(isp)) isp = "ct"; // 网页 auto 对应服务端 ct 列表
-                                            String old = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pref_isp", "ct");
+                                            String old = prefs.getString("pref_isp", "ct");
                                             if (!isp.equals(old)) {
-                                                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pref_isp", isp).apply();
-                                                fetchPrefIpOnly(); // 运营商换了，后台刷新优选 IP，下次加载生效
+                                                prefs.edit().putString("pref_isp", isp).apply();
+                                                if (prefIpEnabled) fetchPrefIpOnly(); // 运营商换了，后台刷新优选 IP，下次加载生效
                                             }
                                         }
                                     }
@@ -352,21 +365,25 @@ public class MainActivity extends Activity {
             }
         });
 
-        String cachedIp = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pref_ip", null);
-        if (cachedIp != null && !cachedIp.isEmpty()) {
-            // 有缓存的优选 IP：直接用它秒开，后台再刷新
-            prefIp = cachedIp;
-            fetchPrefIpAsync(url, null);
-            loadBundledPage(url);
+        if (prefIpEnabled) {
+            String cachedIp = prefs.getString("pref_ip", null);
+            if (cachedIp != null && !cachedIp.isEmpty()) {
+                // 有缓存的优选 IP：直接用它秒开，后台再刷新
+                prefIp = cachedIp;
+                fetchPrefIpAsync(url, null);
+                loadBundledPage(url);
+            } else {
+                // 没缓存：先拉优选 IP（最多等约 3 秒），拿到后再加载首屏
+                fetchPrefIpAsync(url, new Runnable() {
+                    @Override public void run() {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { loadBundledPage(url); }
+                        });
+                    }
+                });
+            }
         } else {
-            // 没缓存：先拉优选 IP（最多等约 3 秒），拿到后再加载首屏
-            fetchPrefIpAsync(url, new Runnable() {
-                @Override public void run() {
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() { loadBundledPage(url); }
-                    });
-                }
-            });
+            loadBundledPage(url);
         }
     }
 
@@ -437,6 +454,25 @@ public class MainActivity extends Activity {
         if (baseUrl != null) fetchPrefIpAsync(baseUrl, null);
     }
 
+    /** 拦截本地已打包资源（如 /hls.min.js），避免服务端禁用网页端时 404 或依赖外网 CDN。 */
+    private WebResourceResponse interceptLocalAsset(WebResourceRequest request) {
+        if (request == null || !"GET".equalsIgnoreCase(request.getMethod())) return null;
+        android.net.Uri u = request.getUrl();
+        if (u == null || !"/hls.min.js".equals(u.getPath())) return null;
+        String host = u.getHost();
+        String baseHost = hostOf(baseUrl);
+        if (host != null && !host.equals(baseHost) && !isPrefHost(host)) return null;
+        try {
+            InputStream in = getAssets().open("hghub/hls.min.js");
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", "public, max-age=86400");
+            return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK", headers, in);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     /**
      * 优选 IP 拦截：只拦截优选域名（三条线路的 host）的 GET 请求。
      * 用优选 IP 连 443，TLS 的 SNI 写该域名（证书校验正常），
@@ -469,25 +505,55 @@ public class MainActivity extends Activity {
             sock.getOutputStream().write(hb.toString().getBytes(StandardCharsets.UTF_8));
             sock.getOutputStream().flush();
             InputStream in = sock.getInputStream();
-            // 状态行
+            // 解析状态行（状态码 + reasonPhrase）
             String statusLine = readLine(in);
-            if (statusLine == null || !statusLine.contains("200")) { try { sock.close(); } catch (Exception ignored) {} return null; }
-            // 头
+            if (statusLine == null || !statusLine.startsWith("HTTP/")) {
+                try { sock.close(); } catch (Exception ignored) {}
+                return null;
+            }
+            String[] statusParts = statusLine.split(" ", 3);
+            int statusCode;
+            try {
+                if (statusParts.length < 2) {
+                    try { sock.close(); } catch (Exception ignored) {}
+                    return null;
+                }
+                statusCode = Integer.parseInt(statusParts[1].trim());
+            } catch (NumberFormatException e) {
+                try { sock.close(); } catch (Exception ignored) {}
+                return null;
+            }
+            if (statusCode < 200 || statusCode >= 500) {
+                try { sock.close(); } catch (Exception ignored) {}
+                return null;
+            }
+            String reasonPhrase = (statusParts.length >= 3 && !statusParts[2].trim().isEmpty())
+                    ? statusParts[2].trim()
+                    : ("HTTP " + statusCode);
+            // 解析并保留服务端响应头（含 Access-Control-Allow-Origin 等）
             Map<String, String> headers = new LinkedHashMap<>();
+            Map<String, String> responseHeaders = new LinkedHashMap<>();
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int i = line.indexOf(':');
                 if (i > 0) {
-                    String k = line.substring(0, i).trim().toLowerCase();
+                    String rawName = line.substring(0, i).trim();
+                    String k = rawName.toLowerCase(Locale.ROOT);
                     String vv = line.substring(i + 1).trim();
                     headers.put(k, vv);
                     if ("set-cookie".equals(k)) {
                         try { CookieManager.getInstance().setCookie("https://" + host, vv); } catch (Exception ignored) {}
+                    } else if (!"transfer-encoding".equals(k)
+                            && !"connection".equals(k)
+                            && !"keep-alive".equals(k)
+                            && !"content-encoding".equals(k)) {
+                        responseHeaders.put(rawName, vv);
                     }
                 }
             }
-            byte[] body = readBody(in, headers);
+            byte[] body = (statusCode == 204 || statusCode == 304) ? new byte[0] : readBody(in, headers);
             try { sock.close(); } catch (Exception ignored) {}
+            responseHeaders.put("Content-Length", String.valueOf(body.length));
             String mime = "text/html";
             String charset = "UTF-8";
             String ct = headers.get("content-type");
@@ -496,10 +562,11 @@ public class MainActivity extends Activity {
                 if (parts.length > 0 && !parts[0].trim().isEmpty()) mime = parts[0].trim();
                 for (String p : parts) {
                     p = p.trim();
-                    if (p.toLowerCase().startsWith("charset=")) charset = p.substring(8);
+                    if (p.toLowerCase(Locale.ROOT).startsWith("charset=")) charset = p.substring(8);
                 }
             }
-            return new WebResourceResponse(mime, charset, new ByteArrayInputStream(body));
+            return new WebResourceResponse(
+                    mime, charset, statusCode, reasonPhrase, responseHeaders, new ByteArrayInputStream(body));
         } catch (Exception ignored) {
             return null;
         }

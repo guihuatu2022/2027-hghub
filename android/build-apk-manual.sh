@@ -24,7 +24,7 @@ mkdir -p "$W"/{compiled-res,gen,classes,dex}
 #   LINE1_URL="https://your-domain.com" bash android/build-apk-manual.sh
 # 冷启动从第一条开始；当前线路失败（主框架加载失败或 5xx）自动顺延下一条；
 # 三条都失败才转到应用内手动输入地址界面。
-LINE1_URL="${LINE1_URL:-https://your-domain.com}"
+LINE1_URL="${LINE1_URL:-https://hg.since.cc.cd}"
 LINE2_URL="${LINE2_URL:-}"
 LINE3_URL="${LINE3_URL:-}"
 APP_SECRET="${APP_SECRET:-}"
