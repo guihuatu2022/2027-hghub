@@ -135,7 +135,7 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** 全屏容器：在靠近屏幕边缘与底部控制栏之外拦截明确的上下/左右滑动手势。 */
+    /** 全屏容器：在 dispatchTouchEvent 层捕获滑动，避免 customView 禁止拦截导致手势失效。 */
     private final class FullscreenFrameLayout extends FrameLayout {
         private final float edgeIgnorePx;
         private final float bottomIgnorePx;
@@ -154,98 +154,100 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public boolean onInterceptTouchEvent(MotionEvent ev) {
+        public boolean dispatchTouchEvent(MotionEvent ev) {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     tracking = false;
                     swiping = false;
-                    if (ev.getPointerCount() > 1) return false;
-                    int w = getWidth();
-                    int h = getHeight();
-                    if (w <= 0 || h <= 0) return false;
-                    float x = ev.getX();
-                    float y = ev.getY();
-                    if (x < edgeIgnorePx || x > w - edgeIgnorePx || y > h - bottomIgnorePx) {
-                        return false;
+                    if (ev.getPointerCount() == 1) {
+                        int w = getWidth();
+                        int h = getHeight();
+                        if (w > 0 && h > 0) {
+                            float x = ev.getX();
+                            float y = ev.getY();
+                            if (x >= edgeIgnorePx && x <= w - edgeIgnorePx && y <= h - bottomIgnorePx) {
+                                downX = x;
+                                downY = y;
+                                tracking = true;
+                            }
+                        }
                     }
-                    downX = x;
-                    downY = y;
-                    tracking = true;
-                    return false;
+                    boolean handled = super.dispatchTouchEvent(ev);
+                    return handled || tracking;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    tracking = false;
+                    if (swiping) return true;
+                    return super.dispatchTouchEvent(ev);
                 case MotionEvent.ACTION_MOVE:
-                    if (!tracking) return false;
-                    if (ev.getPointerCount() > 1) {
-                        tracking = false;
-                        return false;
+                    if (swiping) return true;
+                    if (tracking) {
+                        if (ev.getPointerCount() > 1) {
+                            tracking = false;
+                        } else {
+                            float dx = ev.getX() - downX;
+                            float dy = ev.getY() - downY;
+                            float adx = Math.abs(dx);
+                            float ady = Math.abs(dy);
+                            if ((ady > swipeThresholdPx && ady > adx * 1.5f)
+                                    || (adx > swipeThresholdPx && adx > ady * 1.5f)) {
+                                swiping = true;
+                                MotionEvent cancel = MotionEvent.obtain(ev);
+                                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                                super.dispatchTouchEvent(cancel);
+                                cancel.recycle();
+                                return true;
+                            }
+                            if (adx > swipeThresholdPx && ady > swipeThresholdPx) {
+                                tracking = false;
+                            }
+                        }
                     }
-                    float dx = ev.getX() - downX;
-                    float dy = ev.getY() - downY;
-                    float adx = Math.abs(dx);
-                    float ady = Math.abs(dy);
-                    if ((ady > swipeThresholdPx && ady > adx * 1.5f)
-                            || (adx > swipeThresholdPx && adx > ady * 1.5f)) {
-                        swiping = true;
-                        return true;
-                    }
-                    if (adx > swipeThresholdPx && ady > swipeThresholdPx) {
-                        tracking = false;
-                    }
-                    return false;
+                    return super.dispatchTouchEvent(ev) || tracking;
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    tracking = false;
-                    swiping = false;
-                    return false;
-                default:
-                    return false;
-            }
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent ev) {
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    return tracking;
-                case MotionEvent.ACTION_MOVE:
-                    if (!tracking) return false;
-                    if (ev.getPointerCount() > 1) {
+                    if (swiping) {
+                        float dx = ev.getX() - downX;
+                        float dy = ev.getY() - downY;
+                        float adx = Math.abs(dx);
+                        float ady = Math.abs(dy);
                         tracking = false;
                         swiping = false;
-                        return false;
-                    }
-                    float mdx = ev.getX() - downX;
-                    float mdy = ev.getY() - downY;
-                    float madx = Math.abs(mdx);
-                    float mady = Math.abs(mdy);
-                    if (!swiping && ((mady > swipeThresholdPx && mady > madx * 1.5f)
-                            || (madx > swipeThresholdPx && madx > mady * 1.5f))) {
-                        swiping = true;
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    boolean active = swiping || tracking;
-                    tracking = false;
-                    swiping = false;
-                    if (!active) return false;
-                    float dx = ev.getX() - downX;
-                    float dy = ev.getY() - downY;
-                    float adx = Math.abs(dx);
-                    float ady = Math.abs(dy);
-                    if (ady > swipeThresholdPx && ady > adx * 1.5f) {
-                        dispatchFullscreenSwipe(dy < 0 ? "nextEp" : "prevEp");
+                        if (ady > swipeThresholdPx && ady > adx * 1.5f) {
+                            dispatchFullscreenSwipe(dy < 0 ? "nextEp" : "prevEp");
+                        } else if (adx > swipeThresholdPx && adx > ady * 1.5f) {
+                            dispatchFullscreenSwipe(dx < 0 ? "nextDrama" : "prevDrama");
+                        }
                         return true;
                     }
-                    if (adx > swipeThresholdPx && adx > ady * 1.5f) {
-                        dispatchFullscreenSwipe(dx < 0 ? "nextDrama" : "prevDrama");
-                        return true;
+                    if (tracking) {
+                        float dx = ev.getX() - downX;
+                        float dy = ev.getY() - downY;
+                        float adx = Math.abs(dx);
+                        float ady = Math.abs(dy);
+                        tracking = false;
+                        if (ady > swipeThresholdPx && ady > adx * 1.5f) {
+                            MotionEvent cancel = MotionEvent.obtain(ev);
+                            cancel.setAction(MotionEvent.ACTION_CANCEL);
+                            super.dispatchTouchEvent(cancel);
+                            cancel.recycle();
+                            dispatchFullscreenSwipe(dy < 0 ? "nextEp" : "prevEp");
+                            return true;
+                        }
+                        if (adx > swipeThresholdPx && adx > ady * 1.5f) {
+                            MotionEvent cancel = MotionEvent.obtain(ev);
+                            cancel.setAction(MotionEvent.ACTION_CANCEL);
+                            super.dispatchTouchEvent(cancel);
+                            cancel.recycle();
+                            dispatchFullscreenSwipe(dx < 0 ? "nextDrama" : "prevDrama");
+                            return true;
+                        }
                     }
-                    return false;
+                    return super.dispatchTouchEvent(ev);
                 case MotionEvent.ACTION_CANCEL:
                     tracking = false;
                     swiping = false;
-                    return false;
+                    return super.dispatchTouchEvent(ev);
                 default:
-                    return super.onTouchEvent(ev);
+                    return super.dispatchTouchEvent(ev);
             }
         }
     }
@@ -292,9 +294,17 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchFullscreenSwipe(final String action) {
+        String hint;
+        if ("nextEp".equals(action)) hint = "切换下一集...";
+        else if ("prevEp".equals(action)) hint = "切换上一集...";
+        else if ("nextDrama".equals(action)) hint = "切换下一部...";
+        else if ("prevDrama".equals(action)) hint = "切换上一部...";
+        else hint = action;
+        showFullscreenToast(hint);
         if (webView == null) return;
-        webView.post(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override public void run() {
+                if (webView == null) return;
                 webView.evaluateJavascript(
                         "window.__hgFullscreenSwipe && window.__hgFullscreenSwipe('" + action + "');",
                         null);
@@ -404,6 +414,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         fullscreenContainer = new FullscreenFrameLayout(this);
+        fullscreenContainer.setBackgroundColor(Color.BLACK);
+        fullscreenContainer.setClickable(true);
+        fullscreenContainer.setFocusable(true);
         fullscreenContainer.setVisibility(View.GONE);
         fullscreenToast = createFullscreenToast();
         float density = getResources().getDisplayMetrics().density;
@@ -535,8 +548,9 @@ public class MainActivity extends Activity {
                 }
                 customView = view;
                 customViewCallback = callback;
-                webView.setVisibility(View.GONE);
+                // 保持 webView 为 VISIBLE 并用纯黑全屏层覆盖，防止 WebView 隐藏后暂停 JS 执行
                 fullscreenContainer.setVisibility(View.VISIBLE);
+                fullscreenContainer.bringToFront();
                 fullscreenContainer.addView(view, 0, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
@@ -562,7 +576,6 @@ public class MainActivity extends Activity {
                     customViewCallback.onCustomViewHidden();
                     customViewCallback = null;
                 }
-                webView.setVisibility(View.VISIBLE);
             }
         };
         webView.setWebChromeClient(webChromeClient);

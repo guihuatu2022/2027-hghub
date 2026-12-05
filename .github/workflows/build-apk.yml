@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       line1:
-        description: "主服务端地址（留空则使用 android/app/build.gradle 中的默认值）"
+        description: "主服务端地址（留空优先读取 Secret HG_LINE1_URL，再回退 build.gradle 默认值）"
         required: false
         default: ""
       line2:
@@ -16,9 +16,12 @@ on:
         required: false
         default: ""
       app_secret:
-        description: "服务端 APP_SECRET 暗号（留空则不注入）"
+        description: "服务端 APP_SECRET 暗号（留空优先读取 Secret HG_APP_SECRET，否则不注入）"
         required: false
         default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -57,12 +60,16 @@ jobs:
           INPUT_LINE2: ${{ inputs.line2 }}
           INPUT_LINE3: ${{ inputs.line3 }}
           INPUT_APP_SECRET: ${{ github.event.inputs.app_secret }}
+          SECRET_LINE1: ${{ secrets.HG_LINE1_URL }}
+          SECRET_APP_SECRET: ${{ secrets.HG_APP_SECRET }}
         run: |
+          LINE1="${INPUT_LINE1:-$SECRET_LINE1}"
+          APP_SECRET="${INPUT_APP_SECRET:-$SECRET_APP_SECRET}"
           ARGS=("assembleDebug" "--no-daemon")
-          if [ -n "$INPUT_LINE1" ]; then ARGS+=("-Pline1=$INPUT_LINE1"); fi
+          if [ -n "$LINE1" ]; then ARGS+=("-Pline1=$LINE1"); fi
           if [ -n "$INPUT_LINE2" ]; then ARGS+=("-Pline2=$INPUT_LINE2"); fi
           if [ -n "$INPUT_LINE3" ]; then ARGS+=("-Pline3=$INPUT_LINE3"); fi
-          ARGS+=("-PappSecret=$INPUT_APP_SECRET")
+          if [ -n "$APP_SECRET" ]; then ARGS+=("-PappSecret=$APP_SECRET"); fi
           gradle "${ARGS[@]}"
 
       - name: Upload APK artifact
@@ -71,3 +78,20 @@ jobs:
           name: HGhub-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="apk-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          NAMED_APK="HGhub-${TAG}.apk"
+          cp "$APK_PATH" "$NAMED_APK"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$NAMED_APK" --clobber
+          else
+            gh release create "$TAG" "$NAMED_APK" \
+              --title "HGhub APK ($TAG)" \
+              --notes "Built from commit ${{ github.sha }} (run #${{ github.run_number }})" \
+              --latest
+          fi

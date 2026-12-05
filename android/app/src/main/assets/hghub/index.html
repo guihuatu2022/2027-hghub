@@ -1312,7 +1312,10 @@ async function switchDramaStep(delta){
   playVideo(nextItem.id, 1, {skipResumeToast: true});
 }
 window.__hgFullscreenSwipe = function(action){
-  if (!curVideo) return;
+  if (!curVideo){
+    notifyFullscreen('未检测到当前剧集');
+    return;
+  }
   if (action === 'nextEp') switchEpisodeStep(1);
   else if (action === 'prevEp') switchEpisodeStep(-1);
   else if (action === 'nextDrama') switchDramaStep(1);
